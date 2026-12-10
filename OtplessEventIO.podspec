@@ -1,6 +1,6 @@
 Pod::Spec.new do |s|
   s.name             = 'OtplessEventIO'
-  s.version          = '1.0.1'
+  s.version          = '1.1.0'
   s.summary          = 'Otpless event tracking SDK for iOS.'
 
   s.description      = <<-DESC
@@ -21,6 +21,6 @@ Pod::Spec.new do |s|
 
   s.source_files = 'Sources/OtplessEventIO/**/*.swift'
 
-  s.frameworks = 'Foundation'
+  s.frameworks = 'Foundation', 'Security'
   s.libraries  = 'sqlite3'
 end
