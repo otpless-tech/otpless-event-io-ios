@@ -17,14 +17,20 @@ internal struct ChallengeResponse: Decodable {
     let serverTimeMs: Int64?
 }
 
-/// The fallback (public key only) register shape Android event-io sends when it has no key attestation; iOS
-/// has no Android-style certificate chain, so it always sends this one.
+/// iOS register body, one of two shapes (nil fields are left out of the JSON):
+/// - App Attest: `keyId` and `attestationInfo`, Apple's attestation object (over `SHA256(challenge)`); the
+///   backend reads the device public key out of the attestation.
+/// - Fallback where App Attest is unavailable (Simulator, older tvOS): `publicKey` of the Secure Enclave key.
 internal struct RegisterRequest: Encodable {
     let platform: String
     let challenge: String
-    /// Base64 DER SubjectPublicKeyInfo of the device key.
-    let publicKey: String
     let appVersion: String
+    /// Base64 DER SubjectPublicKeyInfo of the Secure Enclave key (fallback only).
+    var publicKey: String? = nil
+    /// App Attest key id (`DCAppAttestService.generateKey()`).
+    var keyId: String? = nil
+    /// Base64 App Attest attestation object for `keyId`, over `SHA256(challenge)`. Sent as `attestationInfo`.
+    var attestationInfo: String? = nil
 }
 
 internal struct RegisterResponse: Decodable {

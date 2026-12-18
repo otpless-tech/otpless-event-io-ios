@@ -130,7 +130,8 @@ internal struct TrackEvent {
         event: OtplessTrackEvent,
         installationId: String,
         sessionId: String,
-        appId: String
+        appId: String,
+        occurredAt: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
     ) -> TrackEvent {
         TrackEvent(
             installationId: installationId,
@@ -142,6 +143,7 @@ internal struct TrackEvent {
             url: event.url,
             statusCode: event.statusCode,
             data: event.data,
+            occurredAt: occurredAt,
             requestId: event.requestId,
             errorCode: event.errorCode,
             token: event.token,

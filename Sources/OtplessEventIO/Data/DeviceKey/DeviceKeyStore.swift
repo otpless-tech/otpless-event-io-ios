@@ -111,6 +111,7 @@ internal final class DeviceKeyStorage {
     private static let keyId = "key_id"
     private static let keyClockOffset = "clock_offset_ms"
     private static let keySecurityLevel = "security_level"
+    private static let keyAppAttestKeyId = "app_attest_key_id"
 
     private let storage: EventIoSecureStorage
 
@@ -127,10 +128,26 @@ internal final class DeviceKeyStorage {
 
     var securityLevel: SecurityLevel { SecurityLevel(rawValue: storage.getString(forKey: Self.keySecurityLevel)) ?? .SOFTWARE }
 
-    func save(keyId: String, clockOffsetMs: Int64, securityLevel: SecurityLevel) {
-        storage.saveString(keyId, forKey: Self.keyId)
-        storage.saveString(String(clockOffsetMs), forKey: Self.keyClockOffset)
-        storage.saveString(securityLevel.rawValue, forKey: Self.keySecurityLevel)
+    /// App Attest key id when the device key is an App Attest key; nil for the Secure Enclave key.
+    var appAttestKeyId: String? {
+        let value = storage.getString(forKey: Self.keyAppAttestKeyId)
+        return value.isEmpty ? nil : value
+    }
+
+    /// The stored key id, or nil if none. Throws `KeychainError` when the Keychain can't be read (locked), which
+    /// must not be taken for "no key": that would register a new key on every locked launch.
+    func loadKeyId() throws -> String? { try storage.readString(forKey: Self.keyId) }
+
+    /// Returns false if any value could not be stored; the key then works in this process only.
+    @discardableResult
+    func save(keyId: String, clockOffsetMs: Int64, securityLevel: SecurityLevel, appAttestKeyId: String? = nil) -> Bool {
+        var saved = storage.saveString(keyId, forKey: Self.keyId)
+        saved = storage.saveString(String(clockOffsetMs), forKey: Self.keyClockOffset) && saved
+        saved = storage.saveString(securityLevel.rawValue, forKey: Self.keySecurityLevel) && saved
+        if let appAttestKeyId = appAttestKeyId {
+            saved = storage.saveString(appAttestKeyId, forKey: Self.keyAppAttestKeyId) && saved
+        }
+        return saved
     }
 
     func clear() { storage.deleteAll() }

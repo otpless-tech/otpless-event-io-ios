@@ -23,7 +23,7 @@ public struct DeviceKeyConfig: Hashable, Sendable {
         challengePath: String,
         registerPath: String,
         sslCredential: SslPinningCredential,
-        pinningEnabled: Bool = true
+        pinningEnabled: Bool = false
     ) {
         self.appId = appId
         self.baseUrl = baseUrl
@@ -76,22 +76,29 @@ public struct SignableRequest: Sendable {
     }
 }
 
+/// `signature` is a base64 ECDSA signature of the canonical bytes (`scheme` `IOS_ECDSA`, Secure Enclave key), or a
+/// base64 App Attest assertion over `SHA256(canonical bytes)` (`scheme` `IOS_APP_ATTEST`). Send `scheme` as the
+/// `X-OTPL-Scheme` header so the backend knows how to verify it.
 public struct SignatureHeaders: Equatable, Sendable {
     public static let headerKeyId = "X-OTPL-Key-Id"
     public static let headerTimestamp = "X-OTPL-Ts"
     public static let headerNonce = "X-OTPL-Nonce"
     public static let headerSignature = "X-OTPL-Sig"
+    public static let schemeEcdsa = "IOS_ECDSA"
+    public static let schemeAppAttest = "IOS_APP_ATTEST"
 
     public let keyId: String
     public let timestamp: Int64
     public let nonce: String
     public let signature: String
+    public let scheme: String
 
-    public init(keyId: String, timestamp: Int64, nonce: String, signature: String) {
+    public init(keyId: String, timestamp: Int64, nonce: String, signature: String, scheme: String = SignatureHeaders.schemeEcdsa) {
         self.keyId = keyId
         self.timestamp = timestamp
         self.nonce = nonce
         self.signature = signature
+        self.scheme = scheme
     }
 
     public func toDictionary() -> [String: String] {
@@ -109,7 +116,9 @@ public struct SignatureHeaders: Equatable, Sendable {
 public struct DeviceKeyError: Error, LocalizedError, @unchecked Sendable {
     public enum Code: String, Sendable {
         case UNSUPPORTED, INVALID_CONFIG, NOT_REGISTERED, PINNING_NOT_READY, CHALLENGE_FAILED, KEY_GENERATION_FAILED,
-             INVALID_APP_ID, ATTESTATION_REJECTED, REGISTER_FAILED, SIGN_FAILED
+             INVALID_APP_ID, ATTESTATION_REJECTED, REGISTER_FAILED, SIGN_FAILED,
+             /// The Keychain can't be read yet (e.g. before the first unlock after a reboot); retry later.
+             STORAGE_UNAVAILABLE
     }
 
     public let code: Code

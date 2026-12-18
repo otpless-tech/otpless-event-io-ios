@@ -14,8 +14,16 @@ public protocol EventIoSslPinning: AnyObject, Sendable {
     /// Waits for the cached or remote manifest load to finish; returns `isReady`.
     func awaitReady() async -> Bool
 
+    /// Always runs the manifest load again (cached envelope, then remote) and waits for it; returns `isReady`.
+    /// Check `isReady` first if a load is only wanted when not ready, e.g. once back online after a no-internet failure.
+    func retry() async -> Bool
+
     /// A session that enforces the pins for this host.
     func makeURLSession(configuration: URLSessionConfiguration) -> URLSession
+}
+
+public extension EventIoSslPinning {
+    func retry() async -> Bool { await awaitReady() }
 }
 
 public enum EventIoSslPinningFactory {

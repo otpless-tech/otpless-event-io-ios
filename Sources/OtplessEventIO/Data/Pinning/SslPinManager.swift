@@ -33,7 +33,10 @@ internal enum PinFailureAction: String { case RETRY_WITH_NEW_PINS, FAIL_CLOSED }
 /// - Verification: every envelope is checked against the vault anchors before its pins are trusted.
 /// - Defense in depth: only pins listed for `host` are used, and manifest pins are always unioned with the
 ///   baseline, so a manifest can add trust but never remove it.
-/// - Failure recovery: `handlePinFailure` refreshes once per session, then fails closed.
+/// - Failure recovery: `handlePinFailure` refreshes once per session, then fails closed. A refresh that never reached
+///   the server (no network) doesn't use up that one refresh.
+/// - Retry: `retry` always runs the load again (e.g. called by the caller once back online), so a fresh install that
+///   starts offline recovers in-process.
 internal final class SslPinManager: EventIoSslPinning, @unchecked Sendable {
 
     static let refreshIntervalSeconds: Int64 = 7 * 24 * 60 * 60
@@ -55,7 +58,9 @@ internal final class SslPinManager: EventIoSslPinning, @unchecked Sendable {
     private var activePins: [String]
     private var sslDone = false
     private var sessionRefreshed = false
-    private var loadTask: Task<Bool, Never>!
+    // Set by refreshFromRemote when the manifest couldn't be reached, so handlePinFailure doesn't spend its one refresh.
+    private var lastFetchFailedOnNetwork = false
+    private var loadTask: Task<Bool, Never>?
     private let refreshLock = AsyncLock()
 
     init(host: String, manifestUrl: String, vault: KeyVault, fetcher: EnvelopeFetcher? = nil, defaults: UserDefaults? = nil) {
@@ -69,13 +74,7 @@ internal final class SslPinManager: EventIoSslPinning, @unchecked Sendable {
         self.baselineHostPins = (vault.baselinePins[host] ?? []).filter { seen.insert($0).inserted }
         self.activePins = baselineHostPins
         PinningEvents.log("[\(host)] init: \(baselineHostPins.count) baseline pin(s), \(vault.verifyAnchors.count) anchor(s)")
-        loadTask = Task { [weak self] in
-            guard let self = self else { return false }
-            let ready = await self.bootstrap()
-            self.setReady(ready)
-            PinningEvents.log("[\(self.host)] ready=\(ready), active pins=\(self.currentPins())")
-            return ready
-        }
+        loadTask = launchLoad()
     }
 
     // MARK: EventIoSslPinning
@@ -86,7 +85,15 @@ internal final class SslPinManager: EventIoSslPinning, @unchecked Sendable {
     }
 
     func awaitReady() async -> Bool {
-        _ = await loadTask.value
+        _ = await currentLoadTask()?.value
+        return isReady
+    }
+
+    func retry() async -> Bool {
+        PinningEvents.log("[\(host)] retrying manifest load")
+        let task = launchLoad()
+        setLoadTask(task)
+        _ = await task.value
         return isReady
     }
 
@@ -107,6 +114,15 @@ internal final class SslPinManager: EventIoSslPinning, @unchecked Sendable {
         return !pins.isEmpty && chainPins.contains(where: pins.contains)
     }
 
+    private func currentLoadTask() -> Task<Bool, Never>? {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return loadTask
+    }
+
+    private func setLoadTask(_ task: Task<Bool, Never>) {
+        stateLock.lock(); loadTask = task; stateLock.unlock()
+    }
+
     private func setReady(_ ready: Bool) {
         stateLock.lock(); sslDone = ready; stateLock.unlock()
     }
@@ -118,6 +134,16 @@ internal final class SslPinManager: EventIoSslPinning, @unchecked Sendable {
     }
 
     // MARK: Load / refresh
+
+    private func launchLoad() -> Task<Bool, Never> {
+        Task { [weak self] in
+            guard let self = self else { return false }
+            let ready = await self.bootstrap()
+            self.setReady(ready)
+            PinningEvents.log("[\(self.host)] ready=\(ready), active pins=\(self.currentPins())")
+            return ready
+        }
+    }
 
     private func bootstrap() async -> Bool {
         if vault.verifyAnchors.isEmpty || baselineHostPins.isEmpty {
@@ -171,14 +197,19 @@ internal final class SslPinManager: EventIoSslPinning, @unchecked Sendable {
 
     private func markSessionRefreshed(ready: Bool) {
         stateLock.lock(); defer { stateLock.unlock() }
-        sslDone = ready
-        sessionRefreshed = true
+        // A failed refresh keeps the pins already active (they are still valid), so it must not mark pinning as not
+        // ready: that would stop every device-key registration for the rest of the process. Only a success raises it.
+        if ready { sslDone = true }
+        // A refresh that never reached the server doesn't use up the session's one refresh.
+        sessionRefreshed = !lastFetchFailedOnNetwork
     }
 
     /// fetch → verify → expiry → pins for `host` only → union with baseline → apply → cache.
     private func refreshFromRemote() async -> Bool {
         let envelope: String
-        switch await fetcher.fetch() {
+        let result = await fetcher.fetch()
+        if case .networkError = result { setLastFetchFailedOnNetwork(true) } else { setLastFetchFailedOnNetwork(false) }
+        switch result {
         case .success(let body):
             envelope = body
         case .httpError(let code):
@@ -202,8 +233,10 @@ internal final class SslPinManager: EventIoSslPinning, @unchecked Sendable {
             return false
         }
         if (verified.pins[host] ?? []).isEmpty {
+            // A verified manifest that doesn't list this host adds no pins but must not remove the baseline
+            // (bootstrap already failed closed if there is none), so carry on with the baseline pins alone.
+            PinningEvents.log("[\(host)] manifest v\(verified.ver) has no pins for this host, using baseline pins")
             PinningEvents.manifestFetchFailed("no_known_hosts", data: ["host": host])
-            return false
         }
         PinningEvents.log("[\(host)] applied remote manifest v\(verified.ver) (kid=\(verified.kid ?? "-"))")
         applyManifest(verified)
@@ -211,6 +244,10 @@ internal final class SslPinManager: EventIoSslPinning, @unchecked Sendable {
         defaults.set(Date().timeIntervalSince1970, forKey: lastFetchKey)
         PinningEvents.applied(["kid": verified.kid ?? "", "srcSsl": "remote", "version": verified.ver, "host": host])
         return true
+    }
+
+    private func setLastFetchFailedOnNetwork(_ value: Bool) {
+        stateLock.lock(); lastFetchFailedOnNetwork = value; stateLock.unlock()
     }
 
     private func clearCache() {

@@ -13,29 +13,40 @@ public final class EventIoSecureStorage: @unchecked Sendable {
         self.service = service
     }
 
-    public func saveString(_ value: String, forKey key: String) {
+    /// Stores `value`; returns false when the Keychain refused it (e.g. locked before the first unlock).
+    @discardableResult
+    public func saveString(_ value: String, forKey key: String) -> Bool {
         lock.lock(); defer { lock.unlock() }
         let data = Data(value.utf8)
         let query = baseQuery(key)
-        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        var status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
         if status == errSecItemNotFound {
             var add = query
             add[kSecValueData as String] = data
             add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            SecItemAdd(add as CFDictionary, nil)
+            status = SecItemAdd(add as CFDictionary, nil)
         }
+        return status == errSecSuccess
     }
 
     /// The stored value, or an empty string if it is missing or unreadable.
     public func getString(forKey key: String) -> String {
+        (try? readString(forKey: key)) ?? ""
+    }
+
+    /// The stored value, or nil if there is none. Throws `KeychainError` only while the Keychain is locked
+    /// (`errSecInteractionNotAllowed`, e.g. a background launch before the first unlock after a reboot): the value may
+    /// well exist then, so callers must not treat it as missing. Other errors read as missing, as `getString` does.
+    public func readString(forKey key: String) throws -> String? {
         lock.lock(); defer { lock.unlock() }
         var query = baseQuery(key)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data,
-              let value = String(data: data, encoding: .utf8) else { return "" }
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecInteractionNotAllowed { throw KeychainError(status: status) }
+        guard status == errSecSuccess else { return nil }
+        guard let data = result as? Data, let value = String(data: data, encoding: .utf8), !value.isEmpty else { return nil }
         return value
     }
 
@@ -60,4 +71,11 @@ public final class EventIoSecureStorage: @unchecked Sendable {
             kSecAttrAccount as String: key
         ]
     }
+}
+
+/// The Keychain could not be read; `status` is the `OSStatus` (e.g. `errSecInteractionNotAllowed` while locked).
+public struct KeychainError: Error, LocalizedError, Sendable {
+    public let status: OSStatus
+    public init(status: OSStatus) { self.status = status }
+    public var errorDescription: String? { "Keychain unavailable (OSStatus \(status))" }
 }

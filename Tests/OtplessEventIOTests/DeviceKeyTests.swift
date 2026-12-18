@@ -45,6 +45,24 @@ final class SslPinningTests: XCTestCase {
         func fetch() async -> SslEnvelopeResult { result }
     }
 
+    /// Returns `results` in order, then repeats the last one; counts fetches.
+    private final class SequenceFetcher: EnvelopeFetcher, @unchecked Sendable {
+        private let lock = NSLock()
+        private var results: [SslEnvelopeResult]
+        private(set) var fetchCount = 0
+        init(_ results: [SslEnvelopeResult]) { self.results = results }
+        func fetch() async -> SslEnvelopeResult {
+            lock.lock(); defer { lock.unlock() }
+            fetchCount += 1
+            return results.count > 1 ? results.removeFirst() : results[0]
+        }
+    }
+
+    private func manager(sequence fetcher: SequenceFetcher) throws -> SslPinManager {
+        SslPinManager(host: host, manifestUrl: "https://cdn.invalid/envelope.json", vault: try vault(),
+                      fetcher: fetcher, defaults: UserDefaults(suiteName: "eventio-test-\(UUID().uuidString)")!)
+    }
+
     private func resource(_ name: String) throws -> String {
         let url = try XCTUnwrap(Bundle.module.url(forResource: name, withExtension: nil, subdirectory: "Resources/pinning"))
         return try String(contentsOf: url, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -92,11 +110,79 @@ final class SslPinningTests: XCTestCase {
         XCTAssertFalse(m.matches(["sha256/other"]))
     }
 
+    func testManifestWithoutHostKeepsBaselineAndIsReady() async throws {
+        let other = "other.otpless.tech"
+        let otherPin = "sha256/BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="
+        let defaults = UserDefaults(suiteName: "eventio-test-\(UUID().uuidString)")!
+        let anchors = [try resource("valid-anchor-primary.pem.b64"), try resource("valid-anchor-backup.pem.b64")]
+        let m = SslPinManager(host: other, manifestUrl: "https://cdn.invalid/envelope.json",
+                              vault: KeyVault(verifyAnchors: anchors, baselinePins: [other: [otherPin]]),
+                              fetcher: StubFetcher(result: .success(try resource("valid-envelope.json"))), defaults: defaults)
+        let ready = await m.awaitReady()
+        XCTAssertTrue(ready)
+        XCTAssertEqual(m.currentPins(), [otherPin])
+        XCTAssertTrue(m.matches([otherPin]))
+        // The manifest's pins for another host are never used here.
+        XCTAssertFalse(m.matches([manifestPinA]))
+    }
+
     func testNetworkFailureKeepsBaselineButIsNotReady() async throws {
         let m = try manager(.networkError)
         let ready = await m.awaitReady()
         XCTAssertFalse(ready)
         XCTAssertEqual(m.currentPins(), [baselinePin])
+    }
+
+    func testRetryAfterOfflineStartLoadsManifestOnceOnline() async throws {
+        let fetcher = SequenceFetcher([.networkError, .success(try resource("valid-envelope.json"))])
+        let m = try manager(sequence: fetcher)
+        let firstReady = await m.awaitReady()
+        XCTAssertFalse(firstReady)
+        let retried = await m.retry()
+        XCTAssertTrue(retried)
+        XCTAssertTrue(m.isReady)
+        XCTAssertEqual(Set(m.currentPins()), [baselinePin, manifestPinA, manifestPinB])
+        let afterRetry = await m.awaitReady() // awaits the retried load, not the first one
+        XCTAssertTrue(afterRetry)
+        XCTAssertEqual(fetcher.fetchCount, 2)
+    }
+
+    func testPinFailureRefreshThatNeverReachedServerDoesNotUseUpTheRefresh() async throws {
+        let fetcher = SequenceFetcher([.networkError, .networkError, .success(try resource("valid-envelope.json"))])
+        let m = try manager(sequence: fetcher)
+        _ = await m.awaitReady()
+        let offline = await m.handlePinFailure()
+        XCTAssertEqual(offline, .FAIL_CLOSED)
+        let online = await m.handlePinFailure()
+        XCTAssertEqual(online, .RETRY_WITH_NEW_PINS)
+        XCTAssertTrue(m.isReady)
+        // That refresh reached the server, so it was the session's one refresh.
+        let again = await m.handlePinFailure()
+        XCTAssertEqual(again, .FAIL_CLOSED)
+        XCTAssertEqual(fetcher.fetchCount, 3)
+    }
+
+    func testPinFailureRefreshThatReachedServerUsesUpTheRefresh() async throws {
+        let fetcher = SequenceFetcher([.networkError, .httpError(503), .success(try resource("valid-envelope.json"))])
+        let m = try manager(sequence: fetcher)
+        _ = await m.awaitReady()
+        let first = await m.handlePinFailure()
+        XCTAssertEqual(first, .FAIL_CLOSED)
+        let second = await m.handlePinFailure()
+        XCTAssertEqual(second, .FAIL_CLOSED)
+        XCTAssertEqual(fetcher.fetchCount, 2)
+    }
+
+    func testFailedPinRefreshKeepsPinningReady() async throws {
+        let fetcher = SequenceFetcher([.success(try resource("valid-envelope.json")), .httpError(503)])
+        let m = try manager(sequence: fetcher)
+        let ready = await m.awaitReady()
+        XCTAssertTrue(ready)
+        let action = await m.handlePinFailure()
+        XCTAssertEqual(action, .FAIL_CLOSED)
+        // The pins in use are still valid, so registration must not be blocked for the rest of the process.
+        XCTAssertTrue(m.isReady)
+        XCTAssertFalse(m.currentPins().isEmpty)
     }
 
     func testEmptyVaultFailsClosed() async throws {
@@ -163,15 +249,52 @@ private final class FakeDeviceKeyApi: DeviceKeyApi, @unchecked Sendable {
     }
 }
 
+private final class StubAppAttest: AppAttestProvider, @unchecked Sendable {
+    var isSupported: Bool
+    var error: Error?
+    var lastClientDataHash: Data?
+    var assertionKeyId: String?
+    var assertionClientDataHash: Data?
+    var assertionError: Error?
+    /// Makes `generateAssertion` take this long (ignoring cancellation, like Apple's call).
+    var assertionDelayNs: UInt64 = 0
+    var nextKeyId = "attest-key"
+
+    init(isSupported: Bool = false, error: Error? = nil) {
+        self.isSupported = isSupported
+        self.error = error
+    }
+
+    func attest(clientDataHash: Data) async throws -> AppAttestation {
+        lastClientDataHash = clientDataHash
+        if let error = error { throw error }
+        return AppAttestation(keyId: nextKeyId, attestationObject: Data([1, 2, 3]))
+    }
+
+    func generateAssertion(keyId: String, clientDataHash: Data) async throws -> Data {
+        assertionKeyId = keyId
+        assertionClientDataHash = clientDataHash
+        if assertionDelayNs > 0 {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                DispatchQueue.global().asyncAfter(deadline: .now() + .nanoseconds(Int(assertionDelayNs))) { continuation.resume() }
+            }
+        }
+        if let assertionError = assertionError { throw assertionError }
+        return Data([9, 9])
+    }
+}
+
 final class DeviceKeyServiceTests: XCTestCase {
 
-    private func service(api: FakeDeviceKeyApi, keyStore: MemoryKeyStore = MemoryKeyStore()) -> DeviceKeyService {
+    // App Attest is stubbed (unsupported by default): on a Mac the real service may be available.
+    private func service(api: FakeDeviceKeyApi, keyStore: MemoryKeyStore = MemoryKeyStore(),
+                         appAttest: AppAttestProvider = StubAppAttest()) -> DeviceKeyService {
         let config = DeviceKeyConfig(
             appId: "test-\(UUID().uuidString)", baseUrl: "https://signature.invalid/",
             challengePath: "attestation/v1/challenge", registerPath: "attestation/v1/register",
             sslCredential: SslPinningCredential(manifestUrl: "", saltHex: "", verifyAnchorsHex: "", baselinePinsHex: "")
         )
-        return DeviceKeyService(config: config, keyStore: keyStore, pinningProvider: { nil }, apiProvider: { _ in api },
+        return DeviceKeyService(config: config, keyStore: keyStore, appAttest: appAttest, pinningProvider: { nil }, apiProvider: { _ in api },
                                 appVersion: { "1.0" }, clock: { 1_000 })
     }
 
@@ -187,7 +310,7 @@ final class DeviceKeyServiceTests: XCTestCase {
         XCTAssertEqual(api.lastRegister?.challenge, "c-1")
 
         let request = SignableRequest(method: "GET", path: "/di/config", body: Data())
-        let headers = try service.signRequest(request)
+        let headers = try await service.signRequest(request)
         XCTAssertEqual(headers.keyId, "key-1")
         XCTAssertEqual(headers.timestamp, 2_000) // clock 1000 + server offset 1000
 
@@ -199,10 +322,171 @@ final class DeviceKeyServiceTests: XCTestCase {
                                             Data(base64Encoded: headers.signature)! as CFData, nil))
     }
 
-    func testSigningBeforeRegisterFails() {
-        XCTAssertThrowsError(try service(api: FakeDeviceKeyApi()).signRequest(SignableRequest(method: "GET", path: "/", body: Data()))) {
-            XCTAssertEqual(($0 as? DeviceKeyError)?.code, .NOT_REGISTERED)
+    func testAppAttestRegistersKeyIdWithoutPublicKeyAndSignsWithAssertions() async throws {
+        let api = FakeDeviceKeyApi()
+        let keyStore = MemoryKeyStore()
+        let appAttest = StubAppAttest(isSupported: true)
+        let service = self.service(api: api, keyStore: keyStore, appAttest: appAttest)
+        defer { service.invalidate() }
+
+        let info = try await service.register()
+        XCTAssertEqual(info.keyId, "attest-key") // the App Attest keyId, not the server's "key-1"
+        XCTAssertEqual(appAttest.lastClientDataHash, CanonicalRequest.sha256(Data("c-1".utf8)))
+        // Same shape as the headless SDK: App Attest keyId + attestationInfo, no separate public key.
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(try XCTUnwrap(api.lastRegister))) as? [String: Any])
+        XCTAssertEqual(Set(json.keys), ["platform", "challenge", "appVersion", "keyId", "attestationInfo"])
+        XCTAssertEqual(json["keyId"] as? String, "attest-key")
+        XCTAssertEqual(json["attestationInfo"] as? String, "AQID")
+        XCTAssertTrue(keyStore.keys.isEmpty) // no Secure Enclave key in this mode
+
+        // Requests carry the App Attest keyId and an assertion over SHA256(canonical bytes).
+        let request = SignableRequest(method: "POST", path: "/di/config", body: Data("{}".utf8))
+        let headers = try await service.signRequest(request)
+        XCTAssertEqual(headers.keyId, "attest-key")
+        XCTAssertEqual(headers.scheme, SignatureHeaders.schemeAppAttest)
+        XCTAssertEqual(headers.signature, Data([9, 9]).base64EncodedString())
+        XCTAssertEqual(appAttest.assertionKeyId, "attest-key")
+        let canonical = CanonicalRequest.build(request, keyId: "attest-key", timestamp: headers.timestamp, nonce: headers.nonce)
+        XCTAssertEqual(appAttest.assertionClientDataHash, CanonicalRequest.sha256(canonical))
+    }
+
+    func testAppAttestInfoMatchesHeadlessShape() async throws {
+        let api = FakeDeviceKeyApi()
+        let appAttest = StubAppAttest(isSupported: true)
+        let service = self.service(api: api, appAttest: appAttest)
+        defer { service.invalidate() }
+
+        let beforeRegister = await service.appAttestInfo(challenge: "ch-1")
+        XCTAssertEqual(beforeRegister, ["status": "no_key"])
+
+        try await service.register()
+        let info = await service.appAttestInfo(challenge: "ch-1")
+        XCTAssertEqual(info, ["status": "ok", "keyId": "attest-key", "assertion": "CQk=", "challenge": "ch-1"])
+        XCTAssertEqual(appAttest.assertionKeyId, "attest-key")
+        XCTAssertEqual(appAttest.assertionClientDataHash, CanonicalRequest.sha256(Data("ch-1".utf8)))
+
+        appAttest.assertionError = NSError(domain: "com.apple.devicecheck.error", code: 3) // DCError.invalidKey
+        let invalid = await service.appAttestInfo(challenge: "ch-2")
+        XCTAssertEqual(invalid, ["status": "invalid_key"])
+        XCTAssertNil(service.keyId)
+    }
+
+    func testAppAttestInfoGivesUpAtTheTimeoutEvenIfAppleIgnoresCancellation() async throws {
+        let appAttest = StubAppAttest(isSupported: true)
+        let service = self.service(api: FakeDeviceKeyApi(), appAttest: appAttest)
+        defer { service.invalidate() }
+        try await service.register()
+
+        appAttest.assertionDelayNs = 3_000_000_000
+        let start = Date()
+        let info = await service.appAttestInfo(challenge: "ch-1", timeout: 0.2)
+        XCTAssertEqual(info, ["status": "timeout"])
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1.5)
+
+        let negative = await service.appAttestInfo(challenge: "ch-2", timeout: -1) // no crash
+        XCTAssertEqual(negative, ["status": "timeout"])
+    }
+
+    func testStaleInvalidKeyErrorDoesNotDropANewerKey() async throws {
+        let api = FakeDeviceKeyApi()
+        let appAttest = StubAppAttest(isSupported: true)
+        let service = self.service(api: api, appAttest: appAttest)
+        defer { service.invalidate() }
+        try await service.register()
+
+        // A slow signing call with the current key, which then fails with invalidKey...
+        appAttest.assertionDelayNs = 300_000_000
+        appAttest.assertionError = NSError(domain: "com.apple.devicecheck.error", code: 3)
+        let staleSign = Task { try? await service.signRequest(SignableRequest(method: "GET", path: "/", body: Data())) }
+        // ...while the key is replaced meanwhile (invalidated and registered again under a new App Attest key).
+        try await Task.sleep(nanoseconds: 50_000_000)
+        service.invalidate()
+        appAttest.nextKeyId = "attest-key-2"
+        try await service.register()
+        _ = await staleSign.value
+
+        XCTAssertEqual(service.keyId, "attest-key-2") // the stale error didn't wipe the new key
+    }
+
+    func testAppAttestInfoIsUnsupportedWithoutAppAttest() async throws {
+        let service = self.service(api: FakeDeviceKeyApi())
+        defer { service.invalidate() }
+        try await service.register()
+        let info = await service.appAttestInfo(challenge: "ch-1")
+        XCTAssertEqual(info, ["status": "unsupported"])
+    }
+
+    func testInvalidAppAttestKeyIsDroppedSoNextRegisterAttestsAgain() async throws {
+        let api = FakeDeviceKeyApi()
+        let appAttest = StubAppAttest(isSupported: true)
+        let service = self.service(api: api, appAttest: appAttest)
+        defer { service.invalidate() }
+
+        try await service.register()
+        appAttest.assertionError = NSError(domain: "com.apple.devicecheck.error", code: 3) // DCError.invalidKey
+        do {
+            _ = try await service.signRequest(SignableRequest(method: "GET", path: "/", body: Data()))
+            XCTFail("expected failure")
+        } catch let error as DeviceKeyError {
+            XCTAssertEqual(error.code, .SIGN_FAILED)
         }
+        XCTAssertNil(service.keyId)
+        try await service.register()
+        XCTAssertEqual(api.challengeCalls, 2)
+    }
+
+    func testWithoutAppAttestTheSecureEnclaveKeyIsRegisteredAndSignsWithEcdsa() async throws {
+        for appAttest in [StubAppAttest(isSupported: false), StubAppAttest(isSupported: true, error: URLError(.timedOut))] {
+            let api = FakeDeviceKeyApi()
+            let service = self.service(api: api, appAttest: appAttest)
+            defer { service.invalidate() }
+
+            try await service.register() // fails open: registration still goes ahead
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(try XCTUnwrap(api.lastRegister))) as? [String: Any])
+            XCTAssertNil(json["keyId"])
+            XCTAssertNil(json["attestationInfo"])
+            XCTAssertEqual(Set(json.keys), ["platform", "challenge", "publicKey", "appVersion"])
+            let headers = try await service.signRequest(SignableRequest(method: "GET", path: "/", body: Data()))
+            XCTAssertEqual(headers.scheme, SignatureHeaders.schemeEcdsa)
+        }
+    }
+
+    func testPinningIsOffByDefaultAsOnAndroid() {
+        let config = DeviceKeyConfig(appId: "a", baseUrl: "https://x.invalid/", challengePath: "c", registerPath: "r",
+                                     sslCredential: SslPinningCredential(manifestUrl: "", saltHex: "", verifyAnchorsHex: "", baselinePinsHex: ""))
+        XCTAssertFalse(config.pinningEnabled)
+    }
+
+    func testPinningWithABaseUrlWithoutHostFailsInsteadOfRegisteringUnpinned() async {
+        let api = FakeDeviceKeyApi()
+        let config = DeviceKeyConfig(appId: "test-\(UUID().uuidString)", baseUrl: "https://", challengePath: "c", registerPath: "r",
+                                     sslCredential: SslPinningCredential(manifestUrl: "", saltHex: "", verifyAnchorsHex: "", baselinePinsHex: ""),
+                                     pinningEnabled: true)
+        let service = DeviceKeyService(config: config, keyStore: MemoryKeyStore(), appAttest: StubAppAttest(), pinningProvider: { nil },
+                                       apiProvider: { _ in api }, appVersion: { "1.0" }, clock: { 1_000 })
+        do {
+            _ = try await service.register()
+            XCTFail("expected INVALID_CONFIG")
+        } catch let error as DeviceKeyError {
+            XCTAssertEqual(error.code, .INVALID_CONFIG)
+        } catch {
+            XCTFail("unexpected \(error)")
+        }
+        XCTAssertNil(api.lastRegister)
+    }
+
+    func testSigningBeforeRegisterFails() {
+        let service = self.service(api: FakeDeviceKeyApi())
+        let expectation = expectation(description: "sign")
+        Task {
+            do {
+                _ = try await service.signRequest(SignableRequest(method: "GET", path: "/", body: Data()))
+            } catch {
+                XCTAssertEqual((error as? DeviceKeyError)?.code, .NOT_REGISTERED)
+                expectation.fulfill()
+            }
+        }
+        wait(for: [expectation], timeout: 5)
     }
 
     func testConsumedChallengeIsRetriedAndRejectionMapsToCode() async throws {
