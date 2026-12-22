@@ -36,7 +36,6 @@ internal struct RegisterRequest: Encodable {
 internal struct RegisterResponse: Decodable {
     let keyId: String?
     let serverTimeMs: Int64?
-    let securityLevel: String?
 }
 
 /// Non-2xx body of the attestation endpoints.

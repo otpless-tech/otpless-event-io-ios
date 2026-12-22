@@ -35,10 +35,9 @@ final class CanonicalRequestTests: XCTestCase {
 private final class MemoryKeyStore: DeviceKeyStore {
     var keys: [String: SecKey] = [:]
     func hasKey(tag: String) -> Bool { keys[tag] != nil }
-    func generate(tag: String) throws -> SecurityLevel {
+    func generate(tag: String) throws {
         let attributes: [String: Any] = [kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeySizeInBits as String: 256]
         keys[tag] = SecKeyCreateRandomKey(attributes as CFDictionary, nil)
-        return .SOFTWARE
     }
     func publicKeyDer(tag: String) throws -> Data {
         Data(SPKI.ecP256Header) + (SecKeyCopyExternalRepresentation(SecKeyCopyPublicKey(keys[tag]!)!, nil)! as Data)
@@ -64,7 +63,7 @@ private final class FakeDeviceKeyApi: DeviceKeyApi, @unchecked Sendable {
     func register(path: String, appId: String, request: RegisterRequest) async throws -> RegisterResponse {
         lastRegister = request
         if let registerError = registerError { throw registerError }
-        return RegisterResponse(keyId: "key-1", serverTimeMs: 2_000, securityLevel: "LOW")
+        return RegisterResponse(keyId: "key-1", serverTimeMs: 2_000)
     }
 }
 
@@ -124,7 +123,7 @@ final class DeviceKeyServiceTests: XCTestCase {
         defer { service.invalidate() }
 
         let info = try await service.register()
-        XCTAssertEqual(info, DeviceKeyInfo(keyId: "key-1", securityLevel: .LOW))
+        XCTAssertEqual(info, DeviceKeyInfo(keyId: "key-1"))
         XCTAssertEqual(api.lastRegister?.platform, "IOS")
         XCTAssertEqual(api.lastRegister?.challenge, "c-1")
 

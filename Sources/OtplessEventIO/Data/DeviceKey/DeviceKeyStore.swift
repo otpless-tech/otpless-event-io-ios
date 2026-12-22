@@ -4,8 +4,8 @@ import Security
 /// Signing-key operations; separated from the Keychain so tests can use an in-memory key.
 internal protocol DeviceKeyStore: AnyObject {
     func hasKey(tag: String) -> Bool
-    /// Creates a new key for `tag` (replacing any old one) and returns where it lives.
-    func generate(tag: String) throws -> SecurityLevel
+    /// Creates a new key for `tag`, replacing any old one.
+    func generate(tag: String) throws
     /// DER SubjectPublicKeyInfo of the key's public half.
     func publicKeyDer(tag: String) throws -> Data
     /// ECDSA P-256 / SHA-256 signature over `data`, DER encoded (same as Java's SHA256withECDSA).
@@ -24,12 +24,11 @@ internal final class SecureEnclaveKeyStore: DeviceKeyStore {
 
     func hasKey(tag: String) -> Bool { privateKey(tag: tag) != nil }
 
-    func generate(tag: String) throws -> SecurityLevel {
+    func generate(tag: String) throws {
         delete(tag: tag)
-        if let _ = try? createKey(tag: tag, secureEnclave: true) { return .SECURE_ENCLAVE }
+        if let _ = try? createKey(tag: tag, secureEnclave: true) { return }
         delete(tag: tag)
         try createKey(tag: tag, secureEnclave: false)
-        return .SOFTWARE
     }
 
     func publicKeyDer(tag: String) throws -> Data {
@@ -110,7 +109,6 @@ internal final class DeviceKeyStorage {
     private static let servicePrefix = "eventio_device_key_secure_"
     private static let keyId = "key_id"
     private static let keyClockOffset = "clock_offset_ms"
-    private static let keySecurityLevel = "security_level"
     private static let keyAppAttestKeyId = "app_attest_key_id"
 
     private let storage: EventIoSecureStorage
@@ -126,8 +124,6 @@ internal final class DeviceKeyStorage {
 
     var clockOffsetMs: Int64 { Int64(storage.getString(forKey: Self.keyClockOffset)) ?? 0 }
 
-    var securityLevel: SecurityLevel { SecurityLevel(rawValue: storage.getString(forKey: Self.keySecurityLevel)) ?? .SOFTWARE }
-
     /// App Attest key id when the device key is an App Attest key; nil for the Secure Enclave key.
     var appAttestKeyId: String? {
         let value = storage.getString(forKey: Self.keyAppAttestKeyId)
@@ -140,10 +136,9 @@ internal final class DeviceKeyStorage {
 
     /// Returns false if any value could not be stored; the key then works in this process only.
     @discardableResult
-    func save(keyId: String, clockOffsetMs: Int64, securityLevel: SecurityLevel, appAttestKeyId: String? = nil) -> Bool {
+    func save(keyId: String, clockOffsetMs: Int64, appAttestKeyId: String? = nil) -> Bool {
         var saved = storage.saveString(keyId, forKey: Self.keyId)
         saved = storage.saveString(String(clockOffsetMs), forKey: Self.keyClockOffset) && saved
-        saved = storage.saveString(securityLevel.rawValue, forKey: Self.keySecurityLevel) && saved
         if let appAttestKeyId = appAttestKeyId {
             saved = storage.saveString(appAttestKeyId, forKey: Self.keyAppAttestKeyId) && saved
         }

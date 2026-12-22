@@ -223,7 +223,7 @@ public final class DeviceKeyService: @unchecked Sendable {
             let usable = storedAppAttestKeyId != nil ? UserDefaults.standard.bool(forKey: installMarkerKey) : keyStore.hasKey(tag: tag)
             if usable {
                 setState(keyId: storedKeyId, appAttestKeyId: storedAppAttestKeyId, offset: storage.clockOffsetMs)
-                return DeviceKeyInfo(keyId: storedKeyId, securityLevel: storage.securityLevel)
+                return DeviceKeyInfo(keyId: storedKeyId)
             }
         }
         storage.clear()
@@ -262,13 +262,11 @@ public final class DeviceKeyService: @unchecked Sendable {
 
         var request = RegisterRequest(platform: DeviceKeyPlatform.ios, challenge: challenge, appVersion: appVersion())
         let (attestation, appAttestStatus) = await attestAppAttestKey(challenge: challenge)
-        let localLevel: SecurityLevel
         if let attestation = attestation {
             request.keyId = attestation.keyId
             request.attestationInfo = attestation.attestationObject.base64EncodedString()
-            localLevel = .APP_ATTEST
         } else {
-            localLevel = try step(.KEY_GENERATION_FAILED) { try keyStore.generate(tag: tag) }
+            try step(.KEY_GENERATION_FAILED) { try keyStore.generate(tag: tag) }
             request.publicKey = try step(.KEY_GENERATION_FAILED) { try keyStore.publicKeyDer(tag: tag) }.base64EncodedString()
         }
 
@@ -280,24 +278,20 @@ public final class DeviceKeyService: @unchecked Sendable {
         guard let newKeyId = attestation?.keyId ?? response.keyId.flatMap({ $0.isEmpty ? nil : $0 }) else {
             throw DeviceKeyError(code: .REGISTER_FAILED, message: "Missing keyId")
         }
-        // The backend's level comes from its own verification, so it wins over the local reading.
-        let securityLevel = response.securityLevel.flatMap(SecurityLevel.init(rawValue:)) ?? localLevel
         let offset = challengeOffset ?? response.serverTimeMs.map { $0 - clock() } ?? 0
         if attestation != nil {
             keyStore.delete(tag: tag) // no Secure Enclave key in this mode
             UserDefaults.standard.set(true, forKey: installMarkerKey)
         }
         // If the Keychain refuses the save the key still works in this process; the event records it.
-        let persisted = storage.save(keyId: newKeyId, clockOffsetMs: offset, securityLevel: securityLevel, appAttestKeyId: attestation?.keyId)
+        let persisted = storage.save(keyId: newKeyId, clockOffsetMs: offset, appAttestKeyId: attestation?.keyId)
         setState(keyId: newKeyId, appAttestKeyId: attestation?.keyId, offset: offset)
         track(Self.registerSuccessEvent, [
-            "securityLevel": securityLevel.rawValue,
-            "localSecurityLevel": localLevel.rawValue,
             "mode": attestation == nil ? "fallback" : "app_attest",
             "appAttest": appAttestStatus,
             "persisted": persisted
         ])
-        return DeviceKeyInfo(keyId: newKeyId, securityLevel: securityLevel)
+        return DeviceKeyInfo(keyId: newKeyId)
     }
 
     /// Generates and attests a new App Attest key over `SHA256(challenge)`. Returns nil with the reason

@@ -36,18 +36,10 @@ public struct DeviceKeyConfig: Hashable, Sendable {
 
 public struct DeviceKeyInfo: Equatable, Sendable {
     public let keyId: String
-    public let securityLevel: SecurityLevel
 
-    public init(keyId: String, securityLevel: SecurityLevel) {
+    public init(keyId: String) {
         self.keyId = keyId
-        self.securityLevel = securityLevel
     }
-}
-
-/// Where the key lives, as verified by the backend. `LOW` = accepted without full proof.
-/// `SECURE_ENCLAVE` is the local reading on iOS; the backend's value wins when it sends one.
-public enum SecurityLevel: String, Sendable {
-    case STRONGBOX, TEE, SOFTWARE, LOW, APP_ATTEST, SECURE_ENCLAVE
 }
 
 /// A request to sign. `body` must be the exact bytes sent on the wire.
