@@ -36,7 +36,7 @@ internal final class EventRepositoryImpl: EventRepository {
             localSource.delete(id: id)
             return .success(())
         } catch {
-            localSource.markFailed(id: id)
+            if Self.isRejected(error) { localSource.delete(id: id) } else { localSource.markFailed(id: id) }
             return .failure(error)
         }
     }
@@ -64,7 +64,7 @@ internal final class EventRepositoryImpl: EventRepository {
             localSource.delete(id: id)
             return .success(())
         } catch {
-            localSource.markFailed(id: id)
+            if Self.isRejected(error) { localSource.delete(id: id) } else { localSource.markFailed(id: id) }
             return .failure(error)
         }
     }
@@ -91,14 +91,24 @@ internal final class EventRepositoryImpl: EventRepository {
                 }
                 localSource.delete(id: pending.id)
             } catch {
+                // A hard rejection would fail every time and block the events behind it: drop it and go on.
+                if Self.isRejected(error) {
+                    localSource.delete(id: pending.id)
+                    continue
+                }
                 return
             }
         }
     }
 
     private func encode(_ dict: [String: Any]) throws -> String {
-        let data = try JSONSerialization.data(withJSONObject: dict)
+        let data = try JSONSerialization.data(withJSONObject: JSONSanitizer.object(dict))
         return String(data: data, encoding: .utf8) ?? ""
+    }
+
+    /// The server rejected the event outright (4xx other than 408/429); retrying can't help.
+    private static func isRejected(_ error: Error) -> Bool {
+        (error as? EventHttpError)?.retryable == false
     }
 
     private func decode(_ json: String) -> [String: Any]? {
