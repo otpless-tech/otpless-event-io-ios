@@ -46,10 +46,11 @@ final class SslPinningTests: XCTestCase {
         )
     }
 
-    private func manager(_ fetch: SslEnvelopeResult = .networkError, vault: KeyVault? = nil) throws -> SslPinManager {
+    private func manager(_ fetch: SslEnvelopeResult = .networkError, vault: KeyVault? = nil,
+                         requireManifest: Bool = true) throws -> SslPinManager {
         let defaults = UserDefaults(suiteName: "eventio-test-\(UUID().uuidString)")!
         return SslPinManager(host: host, manifestUrl: "https://cdn.invalid/envelope.json", vault: try vault ?? self.vault(),
-                             fetcher: StubFetcher(result: fetch), defaults: defaults)
+                             requireManifest: requireManifest, fetcher: StubFetcher(result: fetch), defaults: defaults)
     }
 
     private func obfuscate(_ plain: String) -> String {
@@ -102,6 +103,39 @@ final class SslPinningTests: XCTestCase {
         let ready = await m.awaitReady()
         XCTAssertFalse(ready)
         XCTAssertEqual(m.currentPins(), [baselinePin])
+    }
+
+    func testWithoutRequireManifestNetworkFailureIsReadyOnBaselinePins() async throws {
+        let m = try manager(.networkError, requireManifest: false)
+        let ready = await m.awaitReady()
+        XCTAssertTrue(ready)
+        XCTAssertEqual(m.currentPins(), [baselinePin])
+        XCTAssertTrue(m.matches([baselinePin]))
+        XCTAssertFalse(m.matches([manifestPinA]))
+    }
+
+    func testWithoutRequireManifestRejectedManifestIsReadyOnBaselinePins() async throws {
+        let m = try manager(.success(try resource("wrong-signer-envelope.json")), requireManifest: false)
+        let ready = await m.awaitReady()
+        XCTAssertTrue(ready)
+        XCTAssertEqual(m.currentPins(), [baselinePin])
+    }
+
+    func testWithoutRequireManifestValidManifestStillAddsItsPins() async throws {
+        let m = try manager(.success(try resource("valid-envelope.json")), requireManifest: false)
+        let ready = await m.awaitReady()
+        XCTAssertTrue(ready)
+        XCTAssertEqual(Set(m.currentPins()), [baselinePin, manifestPinA, manifestPinB])
+    }
+
+    func testWithoutRequireManifestNoBaselinePinsStillFailsClosed() async throws {
+        let m = try manager(.networkError, vault: KeyVault(verifyAnchors: [], baselinePins: [:]), requireManifest: false)
+        let ready = await m.awaitReady()
+        XCTAssertFalse(ready)
+    }
+
+    func testCredentialRequiresManifestByDefault() {
+        XCTAssertTrue(SslPinningCredential(manifestUrl: "", saltHex: "", verifyAnchorsHex: "", baselinePinsHex: "").requireManifest)
     }
 
     func testRetryAfterOfflineStartLoadsManifestOnceOnline() async throws {

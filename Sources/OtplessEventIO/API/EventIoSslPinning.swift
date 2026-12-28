@@ -36,7 +36,8 @@ public enum EventIoSslPinningFactory {
         guard let host = URL(string: baseUrl)?.host?.lowercased(), !host.isEmpty else { return nil }
         lock.lock(); defer { lock.unlock() }
         if let existing = instances[host] { return existing }
-        let manager = SslPinManager(host: host, manifestUrl: credential.manifestUrl, vault: KeyVaultDecoder.decode(credential))
+        let manager = SslPinManager(host: host, manifestUrl: credential.manifestUrl, vault: KeyVaultDecoder.decode(credential),
+                                    requireManifest: credential.requireManifest)
         instances[host] = manager
         return manager
     }

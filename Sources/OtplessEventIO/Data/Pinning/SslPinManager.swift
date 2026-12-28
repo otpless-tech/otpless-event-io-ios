@@ -37,6 +37,8 @@ internal enum PinFailureAction: String { case RETRY_WITH_NEW_PINS, FAIL_CLOSED }
 ///   the server (no network) doesn't use up that one refresh.
 /// - Retry: `retry` always runs the load again (e.g. called by the caller once back online), so a fresh install that
 ///   starts offline recovers in-process.
+/// - Baseline fallback: with `requireManifest` off, a load that ends without a verified manifest still becomes ready,
+///   pinned to the baseline pins alone (never with no pins).
 internal final class SslPinManager: EventIoSslPinning, @unchecked Sendable {
 
     static let refreshIntervalSeconds: Int64 = 7 * 24 * 60 * 60
@@ -48,6 +50,7 @@ internal final class SslPinManager: EventIoSslPinning, @unchecked Sendable {
 
     let host: String
     private let vault: KeyVault
+    private let requireManifest: Bool
     private let fetcher: EnvelopeFetcher
     private let defaults: UserDefaults
     private let envelopeKey: String
@@ -63,9 +66,11 @@ internal final class SslPinManager: EventIoSslPinning, @unchecked Sendable {
     private var loadTask: Task<Bool, Never>?
     private let refreshLock = AsyncLock()
 
-    init(host: String, manifestUrl: String, vault: KeyVault, fetcher: EnvelopeFetcher? = nil, defaults: UserDefaults? = nil) {
+    init(host: String, manifestUrl: String, vault: KeyVault, requireManifest: Bool = true,
+         fetcher: EnvelopeFetcher? = nil, defaults: UserDefaults? = nil) {
         self.host = host
         self.vault = vault
+        self.requireManifest = requireManifest
         self.fetcher = fetcher ?? HttpEnvelopeFetcher(manifestUrl: manifestUrl)
         self.defaults = defaults ?? UserDefaults(suiteName: Self.defaultsSuite) ?? .standard
         self.envelopeKey = "\(Self.prefManifestEnvelope)_\(host)"
@@ -138,7 +143,12 @@ internal final class SslPinManager: EventIoSslPinning, @unchecked Sendable {
     private func launchLoad() -> Task<Bool, Never> {
         Task { [weak self] in
             guard let self = self else { return false }
-            let ready = await self.bootstrap()
+            var ready = await self.bootstrap()
+            if !ready && !self.requireManifest && !self.baselineHostPins.isEmpty {
+                PinningEvents.log("[\(self.host)] no verified manifest, requireManifest is off: using baseline pins")
+                PinningEvents.applied(["srcSsl": "baseline", "host": self.host])
+                ready = true
+            }
             self.setReady(ready)
             PinningEvents.log("[\(self.host)] ready=\(ready), active pins=\(self.currentPins())")
             return ready
