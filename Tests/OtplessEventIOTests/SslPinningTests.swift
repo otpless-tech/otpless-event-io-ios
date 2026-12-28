@@ -29,9 +29,10 @@ final class SslPinningTests: XCTestCase {
         }
     }
 
-    private func manager(sequence fetcher: SequenceFetcher) throws -> SslPinManager {
+    private func manager(sequence fetcher: SequenceFetcher, requireManifest: Bool = true) throws -> SslPinManager {
         SslPinManager(host: host, manifestUrl: "https://cdn.invalid/envelope.json", vault: try vault(),
-                      fetcher: fetcher, defaults: UserDefaults(suiteName: "eventio-test-\(UUID().uuidString)")!)
+                      requireManifest: requireManifest, fetcher: fetcher,
+                      defaults: UserDefaults(suiteName: "eventio-test-\(UUID().uuidString)")!)
     }
 
     private func resource(_ name: String) throws -> String {
@@ -188,6 +189,40 @@ final class SslPinningTests: XCTestCase {
         // The pins in use are still valid, so registration must not be blocked for the rest of the process.
         XCTAssertTrue(m.isReady)
         XCTAssertFalse(m.currentPins().isEmpty)
+    }
+
+    func testFallbackPinFailureRefreshSucceedsAndRetries() async throws {
+        let fetcher = SequenceFetcher([.networkError, .success(try resource("valid-envelope.json"))])
+        let m = try manager(sequence: fetcher, requireManifest: false)
+        let ready = await m.awaitReady()
+        XCTAssertTrue(ready)
+        XCTAssertEqual(m.currentPins(), [baselinePin])
+        let action = await m.handlePinFailure()
+        XCTAssertEqual(action, .RETRY_WITH_NEW_PINS)
+        XCTAssertEqual(Set(m.currentPins()), [baselinePin, manifestPinA, manifestPinB])
+        XCTAssertTrue(m.matches([manifestPinA]))
+    }
+
+    func testFallbackPinFailureRefreshFailsClosed() async throws {
+        let fetcher = SequenceFetcher([.networkError, .httpError(503)])
+        let m = try manager(sequence: fetcher, requireManifest: false)
+        _ = await m.awaitReady()
+        let action = await m.handlePinFailure()
+        XCTAssertEqual(action, .FAIL_CLOSED)
+        // The baseline pins stay in use, so later calls still go out pinned.
+        XCTAssertTrue(m.isReady)
+        XCTAssertEqual(m.currentPins(), [baselinePin])
+    }
+
+    func testFallbackPinFailureRefreshesOnlyOncePerSession() async throws {
+        let fetcher = SequenceFetcher([.networkError, .success(try resource("valid-envelope.json"))])
+        let m = try manager(sequence: fetcher, requireManifest: false)
+        _ = await m.awaitReady()
+        let first = await m.handlePinFailure()
+        XCTAssertEqual(first, .RETRY_WITH_NEW_PINS)
+        let second = await m.handlePinFailure()
+        XCTAssertEqual(second, .FAIL_CLOSED)
+        XCTAssertEqual(fetcher.fetchCount, 2)
     }
 
     func testEmptyVaultFailsClosed() async throws {
