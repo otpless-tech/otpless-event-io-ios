@@ -21,6 +21,6 @@ Pod::Spec.new do |s|
 
   s.source_files = 'Sources/OtplessEventIO/**/*.swift'
 
-  s.frameworks = 'Foundation'
+  s.frameworks = 'Foundation', 'Security'
   s.libraries  = 'sqlite3'
 end

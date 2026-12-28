@@ -22,7 +22,8 @@ let package = Package(
         .testTarget(
             name: "OtplessEventIOTests",
             dependencies: ["OtplessEventIO"],
-            path: "Tests/OtplessEventIOTests"
+            path: "Tests/OtplessEventIOTests",
+            resources: [.copy("Resources")]
         )
     ]
 )
