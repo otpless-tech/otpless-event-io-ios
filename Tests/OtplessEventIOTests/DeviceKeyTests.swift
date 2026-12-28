@@ -12,13 +12,13 @@ final class CanonicalRequestTests: XCTestCase {
             method: "post", path: "/watch/device-check", body: Data("{}".utf8),
             otplessDeviceId: "dev-1", intent: "LOGIN", authRequestId: "auth-9"
         )
-        let canonical = String(data: CanonicalRequest.build(request, keyId: "key-1", timestamp: 1_700_000_000_123, nonce: "bm9uY2U"), encoding: .utf8)
+        let canonical = String(data: request.buildCanonicalRequest(keyId: "key-1", timestamp: 1_700_000_000_123, nonce: "bm9uY2U"), encoding: .utf8)
         XCTAssertEqual(canonical, "POST\n/watch/device-check\n\(emptyJsonHash)\nkey-1\ndev-1\nLOGIN\nauth-9\n1700000000123\nbm9uY2U")
     }
 
     func testMissingOptionalFieldsAreEmptyStrings() {
         let request = SignableRequest(method: "GET", path: "/di/config", body: Data())
-        let fields = String(data: CanonicalRequest.build(request, keyId: "k", timestamp: 1, nonce: "n"), encoding: .utf8)!
+        let fields = String(data: request.buildCanonicalRequest(keyId: "k", timestamp: 1, nonce: "n"), encoding: .utf8)!
             .components(separatedBy: "\n")
         XCTAssertEqual(fields.count, 9)
         XCTAssertEqual(fields[2], "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
@@ -135,7 +135,7 @@ final class DeviceKeyServiceTests: XCTestCase {
         // The signature verifies with the registered public key over the canonical bytes.
         let der = Data(base64Encoded: try XCTUnwrap(api.lastRegister?.publicKey))!
         let publicKey = try XCTUnwrap(SPKI.ecP256PublicKey(fromBase64Der: der.base64EncodedString()))
-        let canonical = CanonicalRequest.build(request, keyId: "key-1", timestamp: headers.timestamp, nonce: headers.nonce)
+        let canonical = request.buildCanonicalRequest(keyId: "key-1", timestamp: headers.timestamp, nonce: headers.nonce)
         XCTAssertTrue(SecKeyVerifySignature(publicKey, .ecdsaSignatureMessageX962SHA256, canonical as CFData,
                                             Data(base64Encoded: headers.signature)! as CFData, nil))
     }
@@ -164,7 +164,7 @@ final class DeviceKeyServiceTests: XCTestCase {
         XCTAssertEqual(headers.scheme, SignatureHeaders.schemeAppAttest)
         XCTAssertEqual(headers.signature, Data([9, 9]).base64EncodedString())
         XCTAssertEqual(appAttest.assertionKeyId, "attest-key")
-        let canonical = CanonicalRequest.build(request, keyId: "attest-key", timestamp: headers.timestamp, nonce: headers.nonce)
+        let canonical = request.buildCanonicalRequest(keyId: "attest-key", timestamp: headers.timestamp, nonce: headers.nonce)
         XCTAssertEqual(appAttest.assertionClientDataHash, Hashing.sha256(canonical))
     }
 

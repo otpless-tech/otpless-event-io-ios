@@ -68,6 +68,26 @@ public struct SignableRequest: Sendable {
     }
 }
 
+internal extension SignableRequest {
+    /// Canonical bytes the device key signs: nine fields joined by `\n`, UTF-8, in this order:
+    /// method (uppercase), path, SHA-256 hex of the body bytes, keyId, OTPless device id, intent, authRequestId,
+    /// server-corrected epoch millis, nonce. Missing optional fields are empty strings. Same as Android event-io.
+    func buildCanonicalRequest(keyId: String, timestamp: Int64, nonce: String) -> Data {
+        let fields = [
+            method.uppercased(),
+            path,
+            Hashing.sha256Hex(body),
+            keyId,
+            otplessDeviceId ?? "",
+            intent ?? "",
+            authRequestId ?? "",
+            String(timestamp),
+            nonce
+        ]
+        return Data(fields.joined(separator: "\n").utf8)
+    }
+}
+
 /// `signature` is a base64 ECDSA signature of the canonical bytes (`scheme` `IOS_ECDSA`, Secure Enclave key), or a
 /// base64 App Attest assertion over `SHA256(canonical bytes)` (`scheme` `IOS_APP_ATTEST`). Send `scheme` as the
 /// `X-OTPL-Scheme` header so the backend knows how to verify it.

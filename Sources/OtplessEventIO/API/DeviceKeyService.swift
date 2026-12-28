@@ -117,7 +117,7 @@ public final class DeviceKeyService: @unchecked Sendable {
         do {
             let timestamp = clock() + offset
             let nonce = try Self.randomBytes(Self.nonceBytes).base64URLEncodedString()
-            let canonical = CanonicalRequest.build(request, keyId: keyId, timestamp: timestamp, nonce: nonce)
+            let canonical = request.buildCanonicalRequest(keyId: keyId, timestamp: timestamp, nonce: nonce)
             if let appAttestKeyId = appAttestKeyId {
                 let assertion = try await appAttest.generateAssertion(keyId: appAttestKeyId, clientDataHash: Hashing.sha256(canonical))
                 return SignatureHeaders(keyId: keyId, timestamp: timestamp, nonce: nonce,
