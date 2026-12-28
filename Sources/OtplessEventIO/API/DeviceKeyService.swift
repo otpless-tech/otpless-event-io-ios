@@ -322,6 +322,10 @@ public final class DeviceKeyService: @unchecked Sendable {
                 code: mapped, message: error.body?.message ?? "HTTP \(error.statusCode)",
                 serverErrorCode: serverCode, httpCode: error.statusCode, underlying: error
             )
+        } catch let error as PinValidationError {
+            let host = URL(string: config.baseUrl)?.host ?? config.baseUrl
+            throw DeviceKeyError(code: .PIN_VALIDATION_FAILED, message: "SSL pin validation failed for \(host)",
+                                 underlying: error.underlying)
         } catch let error as DeviceKeyError {
             throw error
         } catch {

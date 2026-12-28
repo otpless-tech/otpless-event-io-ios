@@ -45,6 +45,11 @@ internal struct ApiErrorResponse: Decodable {
     let description: String?
 }
 
+/// The pinned session rejected the server certificate (`PinningSessionDelegate` cancelled the challenge).
+internal struct PinValidationError: Error {
+    let underlying: URLError
+}
+
 /// HTTP error from an attestation endpoint, with the parsed error body.
 internal struct DeviceKeyHttpError: Error {
     let statusCode: Int
@@ -55,6 +60,7 @@ internal final class DeviceKeyApiClient: DeviceKeyApi, @unchecked Sendable {
 
     private let baseUrl: String
     private let session: URLSession
+    private let pinned: Bool
 
     /// `pinning` is nil only when pinning is turned off in the config (pre-prod or local testing).
     init(baseUrl: String, pinning: EventIoSslPinning?) {
@@ -63,6 +69,16 @@ internal final class DeviceKeyApiClient: DeviceKeyApi, @unchecked Sendable {
         config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 30
         self.session = pinning?.makeURLSession(configuration: config) ?? URLSession(configuration: config)
+        self.pinned = pinning != nil
+    }
+
+    /// On the pinned session nothing cancels a task except the pinning delegate, so `.cancelled` there means the
+    /// certificate was rejected. Other errors, and any error without pinning, pass through unchanged.
+    static func mapTransportError(_ error: Error, pinned: Bool) -> Error {
+        if pinned, let urlError = error as? URLError, urlError.code == .cancelled {
+            return PinValidationError(underlying: urlError)
+        }
+        return error
     }
 
     func challenge(path: String, appId: String) async throws -> ChallengeResponse {
@@ -80,7 +96,13 @@ internal final class DeviceKeyApiClient: DeviceKeyApi, @unchecked Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(appId, forHTTPHeaderField: "appId")
         request.httpBody = try JSONEncoder().encode(body)
-        let (data, response) = try await session.dataCompat(for: request)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.dataCompat(for: request)
+        } catch {
+            throw Self.mapTransportError(error, pinned: pinned)
+        }
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard (200..<300).contains(http.statusCode) else {
             throw DeviceKeyHttpError(statusCode: http.statusCode, body: try? JSONDecoder().decode(ApiErrorResponse.self, from: data))

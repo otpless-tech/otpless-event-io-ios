@@ -110,7 +110,10 @@ public struct DeviceKeyError: Error, LocalizedError, @unchecked Sendable {
         case UNSUPPORTED, INVALID_CONFIG, NOT_REGISTERED, PINNING_NOT_READY, CHALLENGE_FAILED, KEY_GENERATION_FAILED,
              INVALID_APP_ID, ATTESTATION_REJECTED, REGISTER_FAILED, SIGN_FAILED,
              /// The Keychain can't be read yet (e.g. before the first unlock after a reboot); retry later.
-             STORAGE_UNAVAILABLE
+             STORAGE_UNAVAILABLE,
+             /// The server certificate failed SSL validation for the pinned host (system trust, or no pin match after
+             /// the session's one manifest refresh). `underlying` is the `URLError.cancelled` from the pinned session.
+             PIN_VALIDATION_FAILED
     }
 
     public let code: Code

@@ -324,6 +324,32 @@ final class DeviceKeyServiceTests: XCTestCase {
         }
     }
 
+    func testPinValidationFailureMapsToDedicatedError() async {
+        let api = FakeDeviceKeyApi()
+        api.challengeErrors = [PinValidationError(underlying: URLError(.cancelled))]
+        do {
+            try await service(api: api).register()
+            XCTFail("expected failure")
+        } catch {
+            let keyError = error as? DeviceKeyError
+            XCTAssertEqual(keyError?.code, .PIN_VALIDATION_FAILED)
+            XCTAssertEqual((keyError?.underlying as? URLError)?.code, .cancelled)
+            // Not retried: the pinning delegate already spent the session's one manifest refresh.
+            XCTAssertEqual(api.challengeCalls, 1)
+        }
+    }
+
+    func testCancelledOnPinnedSessionIsAPinFailure() {
+        XCTAssertTrue(DeviceKeyApiClient.mapTransportError(URLError(.cancelled), pinned: true) is PinValidationError)
+    }
+
+    func testOtherTransportErrorsPassThrough() {
+        let unpinned = DeviceKeyApiClient.mapTransportError(URLError(.cancelled), pinned: false)
+        XCTAssertEqual((unpinned as? URLError)?.code, .cancelled)
+        let offline = DeviceKeyApiClient.mapTransportError(URLError(.notConnectedToInternet), pinned: true)
+        XCTAssertEqual((offline as? URLError)?.code, .notConnectedToInternet)
+    }
+
     func testNetworkErrorKeepsUnderlyingURLError() async {
         let api = FakeDeviceKeyApi()
         api.challengeErrors = [URLError(.notConnectedToInternet)]
