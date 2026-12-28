@@ -9,7 +9,7 @@ internal enum CanonicalRequest {
         let fields = [
             request.method.uppercased(),
             request.path,
-            sha256Hex(request.body),
+            Hashing.sha256Hex(request.body),
             keyId,
             request.otplessDeviceId ?? "",
             request.intent ?? "",
@@ -18,23 +18,5 @@ internal enum CanonicalRequest {
             nonce
         ]
         return Data(fields.joined(separator: "\n").utf8)
-    }
-
-    static func sha256(_ data: Data) -> Data {
-        Hashing.sha256(data)
-    }
-
-    static func sha256Hex(_ data: Data) -> String {
-        sha256(data).map { String(format: "%02x", $0) }.joined()
-    }
-}
-
-internal extension Data {
-    /// URL-safe base64 without padding.
-    func base64URLEncodedString() -> String {
-        base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .trimmingCharacters(in: CharacterSet(charactersIn: "="))
     }
 }

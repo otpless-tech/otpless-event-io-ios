@@ -11,6 +11,10 @@ internal enum Hashing {
         }
         return Data(digest)
     }
+
+    static func sha256Hex(_ data: Data) -> String {
+        Self.sha256(data).map { String(format: "%02x", $0) }.joined()
+    }
 }
 
 internal extension Data {
@@ -37,5 +41,13 @@ internal extension Data {
             index = next
         }
         self.init(bytes)
+    }
+
+    /// URL-safe base64 without padding.
+    func base64URLEncodedString() -> String {
+        base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "="))
     }
 }

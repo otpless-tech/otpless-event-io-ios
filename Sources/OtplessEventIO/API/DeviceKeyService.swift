@@ -71,7 +71,7 @@ public final class DeviceKeyService: @unchecked Sendable {
         self.keyStore = keyStore
         self.appAttest = appAttest
         // Per app id and base URL, so keys registered against different environments never mix.
-        let suffix = String(CanonicalRequest.sha256Hex(Data("\(config.appId)|\(config.baseUrl)".utf8)).prefix(16))
+        let suffix = String(Hashing.sha256Hex(Data("\(config.appId)|\(config.baseUrl)".utf8)).prefix(16))
         self.storage = DeviceKeyStorage(suffix: suffix)
         self.tag = Self.tagPrefix + suffix
         self.installMarkerKey = "com.otpless.eventio.di_key_installed_" + suffix
@@ -119,7 +119,7 @@ public final class DeviceKeyService: @unchecked Sendable {
             let nonce = try Self.randomBytes(Self.nonceBytes).base64URLEncodedString()
             let canonical = CanonicalRequest.build(request, keyId: keyId, timestamp: timestamp, nonce: nonce)
             if let appAttestKeyId = appAttestKeyId {
-                let assertion = try await appAttest.generateAssertion(keyId: appAttestKeyId, clientDataHash: CanonicalRequest.sha256(canonical))
+                let assertion = try await appAttest.generateAssertion(keyId: appAttestKeyId, clientDataHash: Hashing.sha256(canonical))
                 return SignatureHeaders(keyId: keyId, timestamp: timestamp, nonce: nonce,
                                         signature: assertion.base64EncodedString(), scheme: SignatureHeaders.schemeAppAttest)
             }
@@ -143,7 +143,7 @@ public final class DeviceKeyService: @unchecked Sendable {
         guard let keyId = currentState().appAttestKeyId else { return ["status": "no_key"] }
 
         let appAttest = self.appAttest
-        let clientDataHash = CanonicalRequest.sha256(Data(challenge.utf8))
+        let clientDataHash = Hashing.sha256(Data(challenge.utf8))
         let timeoutNs = UInt64(max(0, timeout) * 1_000_000_000)
         // Whichever finishes first wins. Apple's call ignores task cancellation, so a task group (which waits for
         // every child) would always wait for it; here a late assertion is simply dropped.
@@ -300,7 +300,7 @@ public final class DeviceKeyService: @unchecked Sendable {
     private func attestAppAttestKey(challenge: String) async -> (AppAttestation?, String) {
         guard appAttest.isSupported else { return (nil, "unsupported") }
         do {
-            return (try await appAttest.attest(clientDataHash: CanonicalRequest.sha256(Data(challenge.utf8))), "ok")
+            return (try await appAttest.attest(clientDataHash: Hashing.sha256(Data(challenge.utf8))), "ok")
         } catch {
             return (nil, LiveAppAttestProvider.reason(for: error))
         }

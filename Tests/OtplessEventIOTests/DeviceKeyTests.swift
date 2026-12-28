@@ -149,7 +149,7 @@ final class DeviceKeyServiceTests: XCTestCase {
 
         let info = try await service.register()
         XCTAssertEqual(info.keyId, "attest-key") // the App Attest keyId, not the server's "key-1"
-        XCTAssertEqual(appAttest.lastClientDataHash, CanonicalRequest.sha256(Data("c-1".utf8)))
+        XCTAssertEqual(appAttest.lastClientDataHash, Hashing.sha256(Data("c-1".utf8)))
         // Same shape as the headless SDK: App Attest keyId + attestationInfo, no separate public key.
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(try XCTUnwrap(api.lastRegister))) as? [String: Any])
         XCTAssertEqual(Set(json.keys), ["platform", "challenge", "appVersion", "keyId", "attestationInfo"])
@@ -165,7 +165,7 @@ final class DeviceKeyServiceTests: XCTestCase {
         XCTAssertEqual(headers.signature, Data([9, 9]).base64EncodedString())
         XCTAssertEqual(appAttest.assertionKeyId, "attest-key")
         let canonical = CanonicalRequest.build(request, keyId: "attest-key", timestamp: headers.timestamp, nonce: headers.nonce)
-        XCTAssertEqual(appAttest.assertionClientDataHash, CanonicalRequest.sha256(canonical))
+        XCTAssertEqual(appAttest.assertionClientDataHash, Hashing.sha256(canonical))
     }
 
     func testAppAttestInfoMatchesHeadlessShape() async throws {
@@ -181,7 +181,7 @@ final class DeviceKeyServiceTests: XCTestCase {
         let info = await service.appAttestInfo(challenge: "ch-1")
         XCTAssertEqual(info, ["status": "ok", "keyId": "attest-key", "assertion": "CQk=", "challenge": "ch-1"])
         XCTAssertEqual(appAttest.assertionKeyId, "attest-key")
-        XCTAssertEqual(appAttest.assertionClientDataHash, CanonicalRequest.sha256(Data("ch-1".utf8)))
+        XCTAssertEqual(appAttest.assertionClientDataHash, Hashing.sha256(Data("ch-1".utf8)))
 
         appAttest.assertionError = NSError(domain: "com.apple.devicecheck.error", code: 3) // DCError.invalidKey
         let invalid = await service.appAttestInfo(challenge: "ch-2")
