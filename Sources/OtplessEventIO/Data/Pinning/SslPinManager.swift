@@ -50,7 +50,7 @@ internal final class SslPinManager: EventIoSslPinning, @unchecked Sendable {
 
     let host: String
     private let vault: KeyVault
-    private let requireManifest: Bool
+    let requireManifest: Bool
     private let fetcher: EnvelopeFetcher
     private let defaults: UserDefaults
     private let envelopeKey: String
@@ -348,6 +348,7 @@ internal final class PinningSessionDelegate: NSObject, URLSessionDelegate {
         }
         let chainPins = Self.chainPins(trust)
         if manager.matches(chainPins) {
+            PinningEvents.log("[\(host)] pin check passed")
             completionHandler(.useCredential, URLCredential(trust: trust))
             return
         }
@@ -360,10 +361,14 @@ internal final class PinningSessionDelegate: NSObject, URLSessionDelegate {
         let manager = self.manager
         Task {
             let action = await manager.handlePinFailure()
-            PinningEvents.validationFailedAndRefreshing(host: host, data: ["sslDone": true, "refreshAction": action.rawValue])
+            PinningEvents.validationFailedAndRefreshing(host: host, data: [
+                "sslDone": true, "refreshAction": action.rawValue, "requireManifest": manager.requireManifest
+            ])
             if action == .RETRY_WITH_NEW_PINS && manager.matches(chainPins) {
+                PinningEvents.log("[\(host)] pin check passed after manifest refresh")
                 completionHandler(.useCredential, URLCredential(trust: trust))
             } else {
+                PinningEvents.log("[\(host)] pin check still FAILED after refresh (\(action.rawValue)), failing closed")
                 completionHandler(.cancelAuthenticationChallenge, nil)
             }
         }
