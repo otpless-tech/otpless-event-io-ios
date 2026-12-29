@@ -31,8 +31,12 @@ internal final class EventApiClient: EventApi {
         for (key, value) in headers {
             request.setValue(value, forHTTPHeaderField: key)
         }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        _ = try await dataTask(for: request)
+        request.httpBody = try JSONSerialization.data(withJSONObject: JSONSanitizer.object(body))
+        let (_, response) = try await dataTask(for: request)
+        // Only a 2xx means the server has the event; anything else keeps it for retry (or drops a hard rejection).
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            throw EventHttpError(statusCode: http.statusCode)
+        }
     }
 
     private func dataTask(for request: URLRequest) async throws -> (Data, URLResponse) {

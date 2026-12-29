@@ -8,6 +8,8 @@ internal struct DeviceEvent {
     let deviceInfo: [String: Any]
     let appVersion: String
     let appPackageName: String
+    /// Device identifiers (`DeviceIdProvider`); nil for retry rows saved before this field existed.
+    let deviceIds: [String: String]?
     let eventId: String
 
     init(
@@ -18,6 +20,7 @@ internal struct DeviceEvent {
         deviceInfo: [String: Any],
         appVersion: String,
         appPackageName: String,
+        deviceIds: [String: String]? = nil,
         eventId: String = UUID().uuidString.lowercased()
     ) {
         self.installationId = installationId
@@ -27,6 +30,7 @@ internal struct DeviceEvent {
         self.deviceInfo = deviceInfo
         self.appVersion = appVersion
         self.appPackageName = appPackageName
+        self.deviceIds = deviceIds
         self.eventId = eventId
     }
 
@@ -34,6 +38,7 @@ internal struct DeviceEvent {
         sdkVersion: String? = nil,
         platform: String? = nil,
         deviceInfo: [String: Any]? = nil,
+        deviceIds: [String: String]? = nil,
         eventId: String? = nil
     ) -> DeviceEvent {
         DeviceEvent(
@@ -44,12 +49,13 @@ internal struct DeviceEvent {
             deviceInfo: deviceInfo ?? self.deviceInfo,
             appVersion: appVersion,
             appPackageName: appPackageName,
+            deviceIds: deviceIds ?? self.deviceIds,
             eventId: eventId ?? self.eventId
         )
     }
 
     func toDictionary() -> [String: Any] {
-        return [
+        var dict: [String: Any] = [
             "inid": installationId,
             "tsid": sessionId,
             "platform": platform,
@@ -59,6 +65,8 @@ internal struct DeviceEvent {
             "appPackageName": appPackageName,
             "eventId": eventId
         ]
+        if let deviceIds = deviceIds { dict["deviceIds"] = deviceIds }
+        return dict
     }
 
     static func from(dictionary dict: [String: Any]) -> DeviceEvent? {
@@ -80,6 +88,7 @@ internal struct DeviceEvent {
             deviceInfo: deviceInfo,
             appVersion: appVersion,
             appPackageName: appPackageName,
+            deviceIds: dict["deviceIds"] as? [String: String],
             eventId: eventId
         )
     }

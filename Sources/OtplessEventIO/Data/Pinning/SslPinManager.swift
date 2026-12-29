@@ -415,7 +415,7 @@ internal actor AsyncLock {
 }
 
 internal extension URLSession {
-    /// `data(for:)` that also runs on iOS 13/14.
+    /// `data(for:)` that also runs on tvOS 13/14 and macOS 10.15/11 (iOS is 15+).
     func dataCompat(for request: URLRequest) async throws -> (Data, URLResponse) {
         try await withCheckedThrowingContinuation { continuation in
             let task = dataTask(with: request) { data, response, error in
