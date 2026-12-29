@@ -127,7 +127,7 @@ public struct DeviceKeyError: Error, LocalizedError, @unchecked Sendable {
     public enum Code: String, Sendable {
         case INVALID_CONFIG, NOT_REGISTERED, PINNING_NOT_READY, CHALLENGE_FAILED,
              INVALID_APP_ID, ATTESTATION_REJECTED, REGISTER_FAILED, SIGN_FAILED,
-             /// App Attest isn't available: not an iOS 14+ device (Simulator, tvOS, macOS). There is no fallback key.
+             /// App Attest isn't available: not an iOS device that supports it (Simulator, tvOS, macOS). No fallback key.
              UNSUPPORTED,
              /// Apple couldn't generate or attest the App Attest key (after retrying Apple server outages); the
              /// message carries the reason, e.g. `dcerror_N`, and `underlying` the `DCError`.

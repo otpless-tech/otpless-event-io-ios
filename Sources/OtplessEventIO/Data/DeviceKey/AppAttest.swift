@@ -18,7 +18,7 @@ internal struct AppAttestation {
 /// sends its `keyId` and `attestationObject` (attested over `SHA256(challenge)`), and the backend reads the public key
 /// out of the attestation. Each signed request then carries an assertion from the same key. iOS only.
 internal protocol AppAttestProvider: Sendable {
-    /// True only on an iOS 14+ device that supports App Attest. False on the Simulator and on every other platform;
+    /// True only on an iOS device that supports App Attest. False on the Simulator and on every other platform;
     /// `register()` then fails with `UNSUPPORTED`.
     var isSupported: Bool { get }
     func attest(clientDataHash: Data) async throws -> AppAttestation
@@ -32,42 +32,39 @@ internal struct LiveAppAttestProvider: AppAttestProvider {
 
     var isSupported: Bool {
         #if os(iOS)
-        if #available(iOS 14.0, *) {
-            return DCAppAttestService.shared.isSupported
-        }
-        #endif
+        return DCAppAttestService.shared.isSupported
+        #else
         return false
+        #endif
     }
 
     func attest(clientDataHash: Data) async throws -> AppAttestation {
         #if os(iOS)
-        if #available(iOS 14.0, *) {
-            let service = DCAppAttestService.shared
-            let keyId = try await service.generateKey()
-            // `serverUnavailable` is transient: Apple recommends retrying the attestation with the same key, so one
-            // outage doesn't fail the registration.
-            var attempt = 1
-            while true {
-                do {
-                    let attestationObject = try await service.attestKey(keyId, clientDataHash: clientDataHash)
-                    return AppAttestation(keyId: keyId, attestationObject: attestationObject)
-                } catch where Self.isServerUnavailable(error) && attempt < Self.maxAttestAttempts {
-                    try? await Task.sleep(nanoseconds: Self.attestRetryDelayNs << UInt64(attempt - 1))
-                    attempt += 1
-                }
+        let service = DCAppAttestService.shared
+        let keyId = try await service.generateKey()
+        // `serverUnavailable` is transient: Apple recommends retrying the attestation with the same key, so one
+        // outage doesn't fail the registration.
+        var attempt = 1
+        while true {
+            do {
+                let attestationObject = try await service.attestKey(keyId, clientDataHash: clientDataHash)
+                return AppAttestation(keyId: keyId, attestationObject: attestationObject)
+            } catch where Self.isServerUnavailable(error) && attempt < Self.maxAttestAttempts {
+                try? await Task.sleep(nanoseconds: Self.attestRetryDelayNs << UInt64(attempt - 1))
+                attempt += 1
             }
         }
-        #endif
+        #else
         throw AppAttestError(message: "App Attest is not available")
+        #endif
     }
 
     func generateAssertion(keyId: String, clientDataHash: Data) async throws -> Data {
         #if os(iOS)
-        if #available(iOS 14.0, *) {
-            return try await DCAppAttestService.shared.generateAssertion(keyId, clientDataHash: clientDataHash)
-        }
-        #endif
+        return try await DCAppAttestService.shared.generateAssertion(keyId, clientDataHash: clientDataHash)
+        #else
         throw AppAttestError(message: "App Attest is not available")
+        #endif
     }
 
     // The helpers below only classify an error by its domain and code, so they stay platform-neutral (and testable
