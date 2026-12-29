@@ -88,15 +88,13 @@ internal extension SignableRequest {
     }
 }
 
-/// `signature` is a base64 ECDSA signature of the canonical bytes (`scheme` `IOS_ECDSA`, Secure Enclave key), or a
-/// base64 App Attest assertion over `SHA256(canonical bytes)` (`scheme` `IOS_APP_ATTEST`). Send `scheme` as the
-/// `X-OTPL-Scheme` header so the backend knows how to verify it.
+/// `signature` is a base64 App Attest assertion over `SHA256(canonical bytes)` (`scheme` `IOS_APP_ATTEST`). Send
+/// `scheme` as the `X-OTPL-Scheme` header so the backend knows how to verify it.
 public struct SignatureHeaders: Equatable, Sendable {
     public static let headerKeyId = "X-OTPL-Key-Id"
     public static let headerTimestamp = "X-OTPL-Ts"
     public static let headerNonce = "X-OTPL-Nonce"
     public static let headerSignature = "X-OTPL-Sig"
-    public static let schemeEcdsa = "IOS_ECDSA"
     public static let schemeAppAttest = "IOS_APP_ATTEST"
 
     public let keyId: String
@@ -105,7 +103,7 @@ public struct SignatureHeaders: Equatable, Sendable {
     public let signature: String
     public let scheme: String
 
-    public init(keyId: String, timestamp: Int64, nonce: String, signature: String, scheme: String = SignatureHeaders.schemeEcdsa) {
+    public init(keyId: String, timestamp: Int64, nonce: String, signature: String, scheme: String = SignatureHeaders.schemeAppAttest) {
         self.keyId = keyId
         self.timestamp = timestamp
         self.nonce = nonce
@@ -127,8 +125,13 @@ public struct SignatureHeaders: Equatable, Sendable {
 /// `errorCode` (e.g. P7403) when there is one. `underlying` is the original error (e.g. a `URLError`).
 public struct DeviceKeyError: Error, LocalizedError, @unchecked Sendable {
     public enum Code: String, Sendable {
-        case UNSUPPORTED, INVALID_CONFIG, NOT_REGISTERED, PINNING_NOT_READY, CHALLENGE_FAILED, KEY_GENERATION_FAILED,
+        case INVALID_CONFIG, NOT_REGISTERED, PINNING_NOT_READY, CHALLENGE_FAILED,
              INVALID_APP_ID, ATTESTATION_REJECTED, REGISTER_FAILED, SIGN_FAILED,
+             /// App Attest isn't available: not an iOS 14+ device (Simulator, tvOS, macOS). There is no fallback key.
+             UNSUPPORTED,
+             /// Apple couldn't generate or attest the App Attest key (after retrying Apple server outages); the
+             /// message carries the reason, e.g. `dcerror_N`, and `underlying` the `DCError`.
+             APP_ATTEST_FAILED,
              /// The Keychain can't be read yet (e.g. before the first unlock after a reboot); retry later.
              STORAGE_UNAVAILABLE,
              /// The server certificate failed SSL validation for the pinned host (system trust, or no pin match after

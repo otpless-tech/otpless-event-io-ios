@@ -17,24 +17,19 @@ internal struct ChallengeResponse: Decodable {
     let serverTimeMs: Int64?
 }
 
-/// iOS register body, one of two shapes (nil fields are left out of the JSON):
-/// - App Attest: `keyId` and `attestationInfo`, Apple's attestation object (over `SHA256(challenge)`); the
-///   backend reads the device public key out of the attestation.
-/// - Fallback where App Attest is unavailable (Simulator, older tvOS): `publicKey` of the Secure Enclave key.
+/// iOS register body: the App Attest `keyId` and `attestationInfo`, Apple's attestation object (over
+/// `SHA256(challenge)`); the backend reads the device public key out of the attestation.
 internal struct RegisterRequest: Encodable {
     let platform: String
     let challenge: String
     let appVersion: String
-    /// Base64 DER SubjectPublicKeyInfo of the Secure Enclave key (fallback only).
-    var publicKey: String? = nil
     /// App Attest key id (`DCAppAttestService.generateKey()`).
-    var keyId: String? = nil
-    /// Base64 App Attest attestation object for `keyId`, over `SHA256(challenge)`. Sent as `attestationInfo`.
-    var attestationInfo: String? = nil
+    let keyId: String
+    /// Base64 App Attest attestation object for `keyId`, over `SHA256(challenge)`.
+    let attestationInfo: String
 }
 
 internal struct RegisterResponse: Decodable {
-    let keyId: String?
     let serverTimeMs: Int64?
 }
 

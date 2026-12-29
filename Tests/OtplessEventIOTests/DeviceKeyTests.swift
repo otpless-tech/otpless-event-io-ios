@@ -31,23 +31,6 @@ final class CanonicalRequestTests: XCTestCase {
     }
 }
 
-/// In-memory EC P-256 key, so the handshake can be tested without the Secure Enclave.
-private final class MemoryKeyStore: DeviceKeyStore {
-    var keys: [String: SecKey] = [:]
-    func hasKey(tag: String) -> Bool { keys[tag] != nil }
-    func generate(tag: String) throws {
-        let attributes: [String: Any] = [kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeySizeInBits as String: 256]
-        keys[tag] = SecKeyCreateRandomKey(attributes as CFDictionary, nil)
-    }
-    func publicKeyDer(tag: String) throws -> Data {
-        Data(SPKI.ecP256Header) + (SecKeyCopyExternalRepresentation(SecKeyCopyPublicKey(keys[tag]!)!, nil)! as Data)
-    }
-    func sign(tag: String, data: Data) throws -> Data {
-        SecKeyCreateSignature(keys[tag]!, .ecdsaSignatureMessageX962SHA256, data as CFData, nil)! as Data
-    }
-    func delete(tag: String) { keys[tag] = nil }
-}
-
 private final class FakeDeviceKeyApi: DeviceKeyApi, @unchecked Sendable {
     var challengeErrors: [Error] = []
     var registerError: Error?
@@ -63,7 +46,7 @@ private final class FakeDeviceKeyApi: DeviceKeyApi, @unchecked Sendable {
     func register(path: String, appId: String, request: RegisterRequest) async throws -> RegisterResponse {
         lastRegister = request
         if let registerError = registerError { throw registerError }
-        return RegisterResponse(keyId: "key-1", serverTimeMs: 2_000)
+        return RegisterResponse(serverTimeMs: 2_000)
     }
 }
 
@@ -104,58 +87,47 @@ private final class StubAppAttest: AppAttestProvider, @unchecked Sendable {
 
 final class DeviceKeyServiceTests: XCTestCase {
 
-    // App Attest is stubbed (unsupported by default): on a Mac the real service may be available.
-    private func service(api: FakeDeviceKeyApi, keyStore: MemoryKeyStore = MemoryKeyStore(),
-                         appAttest: AppAttestProvider = StubAppAttest()) -> DeviceKeyService {
+    // App Attest is stubbed (supported by default): the real service is unavailable outside an iOS device.
+    private func service(api: FakeDeviceKeyApi, appAttest: AppAttestProvider = StubAppAttest(isSupported: true)) -> DeviceKeyService {
         let config = DeviceKeyConfig(
             appId: "test-\(UUID().uuidString)", baseUrl: "https://signature.invalid/",
             challengePath: "attestation/v1/challenge", registerPath: "attestation/v1/register",
             sslCredential: SslPinningCredential(manifestUrl: "", saltHex: "", verifyAnchorsHex: "", baselinePinsHex: "")
         )
-        return DeviceKeyService(config: config, keyStore: keyStore, appAttest: appAttest, pinningProvider: { nil }, apiProvider: { _ in api },
+        return DeviceKeyService(config: config, appAttest: appAttest, pinningProvider: { nil }, apiProvider: { _ in api },
                                 appVersion: { "1.0" }, clock: { 1_000 })
     }
 
-    func testRegisterSendsPublicKeyAndSignsWithServerClock() async throws {
+    func testRegisterSignsWithServerClock() async throws {
         let api = FakeDeviceKeyApi()
-        let keyStore = MemoryKeyStore()
-        let service = self.service(api: api, keyStore: keyStore)
+        let service = self.service(api: api)
         defer { service.invalidate() }
 
         let info = try await service.register()
-        XCTAssertEqual(info, DeviceKeyInfo(keyId: "key-1"))
+        XCTAssertEqual(info, DeviceKeyInfo(keyId: "attest-key"))
         XCTAssertEqual(api.lastRegister?.platform, "IOS")
         XCTAssertEqual(api.lastRegister?.challenge, "c-1")
 
-        let request = SignableRequest(method: "GET", path: "/di/config", body: Data())
-        let headers = try await service.signRequest(request)
-        XCTAssertEqual(headers.keyId, "key-1")
+        let headers = try await service.signRequest(SignableRequest(method: "GET", path: "/di/config", body: Data()))
+        XCTAssertEqual(headers.keyId, "attest-key")
         XCTAssertEqual(headers.timestamp, 2_000) // clock 1000 + server offset 1000
-
-        // The signature verifies with the registered public key over the canonical bytes.
-        let der = Data(base64Encoded: try XCTUnwrap(api.lastRegister?.publicKey))!
-        let publicKey = try XCTUnwrap(SPKI.ecP256PublicKey(fromBase64Der: der.base64EncodedString()))
-        let canonical = request.buildCanonicalRequest(keyId: "key-1", timestamp: headers.timestamp, nonce: headers.nonce)
-        XCTAssertTrue(SecKeyVerifySignature(publicKey, .ecdsaSignatureMessageX962SHA256, canonical as CFData,
-                                            Data(base64Encoded: headers.signature)! as CFData, nil))
+        XCTAssertEqual(headers.scheme, SignatureHeaders.schemeAppAttest)
     }
 
-    func testAppAttestRegistersKeyIdWithoutPublicKeyAndSignsWithAssertions() async throws {
+    func testAppAttestRegistersKeyIdAndSignsWithAssertions() async throws {
         let api = FakeDeviceKeyApi()
-        let keyStore = MemoryKeyStore()
         let appAttest = StubAppAttest(isSupported: true)
-        let service = self.service(api: api, keyStore: keyStore, appAttest: appAttest)
+        let service = self.service(api: api, appAttest: appAttest)
         defer { service.invalidate() }
 
         let info = try await service.register()
-        XCTAssertEqual(info.keyId, "attest-key") // the App Attest keyId, not the server's "key-1"
+        XCTAssertEqual(info.keyId, "attest-key") // the App Attest keyId
         XCTAssertEqual(appAttest.lastClientDataHash, Hashing.sha256(Data("c-1".utf8)))
         // Same shape as the headless SDK: App Attest keyId + attestationInfo, no separate public key.
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(try XCTUnwrap(api.lastRegister))) as? [String: Any])
         XCTAssertEqual(Set(json.keys), ["platform", "challenge", "appVersion", "keyId", "attestationInfo"])
         XCTAssertEqual(json["keyId"] as? String, "attest-key")
         XCTAssertEqual(json["attestationInfo"] as? String, "AQID")
-        XCTAssertTrue(keyStore.keys.isEmpty) // no Secure Enclave key in this mode
 
         // Requests carry the App Attest keyId and an assertion over SHA256(canonical bytes).
         let request = SignableRequest(method: "POST", path: "/di/config", body: Data("{}".utf8))
@@ -226,10 +198,8 @@ final class DeviceKeyServiceTests: XCTestCase {
         XCTAssertEqual(service.keyId, "attest-key-2") // the stale error didn't wipe the new key
     }
 
-    func testAppAttestInfoIsUnsupportedWithoutAppAttest() async throws {
-        let service = self.service(api: FakeDeviceKeyApi())
-        defer { service.invalidate() }
-        try await service.register()
+    func testAppAttestInfoIsUnsupportedWithoutAppAttest() async {
+        let service = self.service(api: FakeDeviceKeyApi(), appAttest: StubAppAttest(isSupported: false))
         let info = await service.appAttestInfo(challenge: "ch-1")
         XCTAssertEqual(info, ["status": "unsupported"])
     }
@@ -253,20 +223,34 @@ final class DeviceKeyServiceTests: XCTestCase {
         XCTAssertEqual(api.challengeCalls, 2)
     }
 
-    func testWithoutAppAttestTheSecureEnclaveKeyIsRegisteredAndSignsWithEcdsa() async throws {
-        for appAttest in [StubAppAttest(isSupported: false), StubAppAttest(isSupported: true, error: URLError(.timedOut))] {
-            let api = FakeDeviceKeyApi()
-            let service = self.service(api: api, appAttest: appAttest)
-            defer { service.invalidate() }
-
-            try await service.register() // fails open: registration still goes ahead
-            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(try XCTUnwrap(api.lastRegister))) as? [String: Any])
-            XCTAssertNil(json["keyId"])
-            XCTAssertNil(json["attestationInfo"])
-            XCTAssertEqual(Set(json.keys), ["platform", "challenge", "publicKey", "appVersion"])
-            let headers = try await service.signRequest(SignableRequest(method: "GET", path: "/", body: Data()))
-            XCTAssertEqual(headers.scheme, SignatureHeaders.schemeEcdsa)
+    func testUnsupportedAppAttestFailsWithoutNetwork() async {
+        let api = FakeDeviceKeyApi()
+        let service = self.service(api: api, appAttest: StubAppAttest(isSupported: false))
+        do {
+            try await service.register()
+            XCTFail("expected UNSUPPORTED")
+        } catch {
+            XCTAssertEqual((error as? DeviceKeyError)?.code, .UNSUPPORTED)
         }
+        // No fallback key, and not even a challenge is fetched.
+        XCTAssertEqual(api.challengeCalls, 0)
+        XCTAssertNil(api.lastRegister)
+        XCTAssertNil(service.keyId)
+    }
+
+    func testAppAttestFailureMapsToAppAttestFailed() async {
+        let api = FakeDeviceKeyApi()
+        let service = self.service(api: api, appAttest: StubAppAttest(isSupported: true, error: URLError(.timedOut)))
+        do {
+            try await service.register()
+            XCTFail("expected APP_ATTEST_FAILED")
+        } catch {
+            let keyError = error as? DeviceKeyError
+            XCTAssertEqual(keyError?.code, .APP_ATTEST_FAILED)
+            XCTAssertEqual((keyError?.underlying as? URLError)?.code, .timedOut)
+        }
+        XCTAssertNil(api.lastRegister)
+        XCTAssertNil(service.keyId)
     }
 
     func testPinningIsOffByDefaultAsOnAndroid() {
@@ -280,7 +264,7 @@ final class DeviceKeyServiceTests: XCTestCase {
         let config = DeviceKeyConfig(appId: "test-\(UUID().uuidString)", baseUrl: "https://", challengePath: "c", registerPath: "r",
                                      sslCredential: SslPinningCredential(manifestUrl: "", saltHex: "", verifyAnchorsHex: "", baselinePinsHex: ""),
                                      pinningEnabled: true)
-        let service = DeviceKeyService(config: config, keyStore: MemoryKeyStore(), appAttest: StubAppAttest(), pinningProvider: { nil },
+        let service = DeviceKeyService(config: config, appAttest: StubAppAttest(isSupported: true), pinningProvider: { nil },
                                        apiProvider: { _ in api }, appVersion: { "1.0" }, clock: { 1_000 })
         do {
             _ = try await service.register()

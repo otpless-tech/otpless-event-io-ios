@@ -3,6 +3,11 @@ import Foundation
 import DeviceCheck
 #endif
 
+internal struct AppAttestError: Error, LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
 /// A freshly attested App Attest key: `keyId` and Apple's `attestationObject` for it, sent with the register call.
 internal struct AppAttestation {
     let keyId: String
@@ -11,9 +16,10 @@ internal struct AppAttestation {
 
 /// Apple App Attest, used the way the OTPless headless SDK uses it: the App Attest key is the device key. Register
 /// sends its `keyId` and `attestationObject` (attested over `SHA256(challenge)`), and the backend reads the public key
-/// out of the attestation. Each signed request then carries an assertion from the same key.
+/// out of the attestation. Each signed request then carries an assertion from the same key. iOS only.
 internal protocol AppAttestProvider: Sendable {
-    /// False on the Simulator, on tvOS before 15 and on macOS before 11; the Secure Enclave key is used instead.
+    /// True only on an iOS 14+ device that supports App Attest. False on the Simulator and on every other platform;
+    /// `register()` then fails with `UNSUPPORTED`.
     var isSupported: Bool { get }
     func attest(clientDataHash: Data) async throws -> AppAttestation
     func generateAssertion(keyId: String, clientDataHash: Data) async throws -> Data
@@ -25,8 +31,8 @@ internal struct LiveAppAttestProvider: AppAttestProvider {
     private static let attestRetryDelayNs: UInt64 = 1_000_000_000
 
     var isSupported: Bool {
-        #if canImport(DeviceCheck)
-        if #available(iOS 14.0, macOS 11.0, tvOS 15.0, *) {
+        #if os(iOS)
+        if #available(iOS 14.0, *) {
             return DCAppAttestService.shared.isSupported
         }
         #endif
@@ -34,12 +40,12 @@ internal struct LiveAppAttestProvider: AppAttestProvider {
     }
 
     func attest(clientDataHash: Data) async throws -> AppAttestation {
-        #if canImport(DeviceCheck)
-        if #available(iOS 14.0, macOS 11.0, tvOS 15.0, *) {
+        #if os(iOS)
+        if #available(iOS 14.0, *) {
             let service = DCAppAttestService.shared
             let keyId = try await service.generateKey()
             // `serverUnavailable` is transient: Apple recommends retrying the attestation with the same key, so one
-            // outage doesn't drop the device to the Secure Enclave fallback.
+            // outage doesn't fail the registration.
             var attempt = 1
             while true {
                 do {
@@ -52,17 +58,20 @@ internal struct LiveAppAttestProvider: AppAttestProvider {
             }
         }
         #endif
-        throw KeyStoreError(message: "App Attest is not available")
+        throw AppAttestError(message: "App Attest is not available")
     }
 
     func generateAssertion(keyId: String, clientDataHash: Data) async throws -> Data {
-        #if canImport(DeviceCheck)
-        if #available(iOS 14.0, macOS 11.0, tvOS 15.0, *) {
+        #if os(iOS)
+        if #available(iOS 14.0, *) {
             return try await DCAppAttestService.shared.generateAssertion(keyId, clientDataHash: clientDataHash)
         }
         #endif
-        throw KeyStoreError(message: "App Attest is not available")
+        throw AppAttestError(message: "App Attest is not available")
     }
+
+    // The helpers below only classify an error by its domain and code, so they stay platform-neutral (and testable
+    // on macOS); App Attest itself is iOS-only through `isSupported`, `attest` and `generateAssertion`.
 
     /// Short reason for events, e.g. `dcerror_3` (`invalidKey`) or `error`.
     static func reason(for error: Error) -> String {
